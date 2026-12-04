@@ -171,3 +171,22 @@ test('incomplete JSON from the listing or TMDB is retried', async () => {
   const t = new _Tmdb('tok', { fetchImpl: async () => new Response(m++ === 0 ? '' : '{"id":1}') });
   assert.deepEqual(await t.get('/movie/1'), { id: 1 });
 });
+
+test('a busy storage host: one retry on 503/52x, and runs of the same error fold into one history line', async () => {
+  const env = { ORIGIN_BASE_URL: 'https://o.example/', ORIGIN_AUTHORIZATION: 'Basic x' };
+  const real = globalThis.setTimeout; globalThis.setTimeout = f => real(f, 0);
+  try {
+    let n = 0;
+    assert.deepEqual((await _fetchListing(env, async () => n++ === 0 ? new Response('busy', { status: 503 }) : new Response('{"files":[],"roots":{}}'))).files, []);
+    n = 0;
+    await assert.rejects(_fetchListing(env, async () => { n++; return new Response('', { status: 522 }); }), /listing HTTP 522/);
+    assert.equal(n, 2);
+    n = 0;
+    await assert.rejects(_fetchListing(env, async () => { n++; return new Response('', { status: 524 }); }), /listing HTTP 524/);
+    assert.equal(n, 1, 'a 524 already waited 100 s');
+  } finally { globalThis.setTimeout = real; }
+  const { foldErrors } = await import('../src/admin.mjs');
+  const e = (at, d) => ({ at, step: 'sync-error', detail: d });
+  const f = foldErrors([e(50, 'listing HTTP 522'), e(40, 'listing HTTP 522'), e(30, 'listing HTTP 524'), { at: 20, step: 'sync', detail: '{}' }, e(10, 'listing HTTP 522')]);
+  assert.deepEqual(f.map(r => [r.detail, r.n, r.first, r.at]), [['listing HTTP 522', 2, 40, 50], ['listing HTTP 524', 1, 30, 30], ['{}', 1, 20, 20], ['listing HTTP 522', 1, 10, 10]]);
+});

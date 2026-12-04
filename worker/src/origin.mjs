@@ -14,6 +14,9 @@ export async function fetchListing(env, fetchImpl = fetch) {
   let data;
   for (let attempt = 0; ; attempt++) {
     const res = await fetchImpl(env.ORIGIN_BASE_URL.replace(/\/?$/, '/') + 'list.php', { headers: originHeaders(env) });
+    // A busy shared host answers 503 now and then, and Cloudflare 521/522 when it can't connect: try once more
+    // (not after a 524, which already waited 100 s).
+    if ([502, 503, 521, 522].includes(res.status) && attempt < 1) { res.body?.cancel(); await new Promise(r => setTimeout(r, 5000)); continue; }
     if (!res.ok) throw new Error(`listing HTTP ${res.status}`);
     const text = await res.text();
     try { data = JSON.parse(text); break; } catch {

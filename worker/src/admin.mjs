@@ -63,8 +63,21 @@ export async function overrideId(env, key, raw) {
     const hit = hits.find(h => h.kind === (key.startsWith('tv:') ? 'tv' : 'movie'));
     return hit ? { id: hit.tmdb_id } : { error: hits.length ? 'fix-kind' : 'fix-missing' };
   }
+  // TMDB numbers movies and shows separately (movie 65 is 8 Mile, show 65 is The Job): a /tv/ link can't fix a movie.
+  if (p?.tmdb && p.kind && p.kind !== (key.startsWith('tv:') ? 'tv' : 'movie')) return { error: 'fix-kind' };
   const id = p?.tmdb ?? (Number(raw.replace(/\D/g, '')) || null);
   return id ? { id } : { error: 'fix-missing' };
+}
+
+/** Sync log rows (newest first) with runs of the same error folded into one: { ...row, n, first }. */
+export function foldErrors(rows) {
+  const out = [];
+  for (const r of rows) {
+    const prev = out.at(-1);
+    if (prev && r.step === 'sync-error' && prev.step === 'sync-error' && prev.detail === r.detail) { prev.n++; prev.first = r.at; }
+    else out.push({ ...r, n: 1, first: r.at });
+  }
+  return out;
 }
 
 export async function handleAdmin(request, env, ctx) {
@@ -170,7 +183,7 @@ export async function handleAdmin(request, env, ctx) {
   const recent = await q(`SELECT id, 'Movie' type, name, year, date_created, NULL n FROM items WHERE type='Movie'
     UNION ALL SELECT series_id, 'Series', series_name, NULL, max(date_created), count(*) FROM items WHERE type='Episode' AND series_id IS NOT NULL GROUP BY series_id
     ORDER BY date_created DESC LIMIT 16`);
-  const logs = await q("SELECT at, step, detail FROM sync_log ORDER BY id DESC LIMIT 12");
+  const logs = foldErrors(await q("SELECT at, step, detail FROM sync_log ORDER BY id DESC LIMIT 80")).slice(0, 12);
   const missing = await q("SELECT root||'/'||path p, missing_since FROM files WHERE missing_since IS NOT NULL AND deleted_at IS NULL ORDER BY missing_since DESC LIMIT 20");
   const day = s => s ? new Date(s * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) : '';
   const stamp = s => s ? new Date(s * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '';
@@ -201,7 +214,7 @@ export async function handleAdmin(request, env, ctx) {
 <div id=wres class=wgrid></div>
 ${done ? `<div class=toast role=status>${done === 'sync' ? 'Sync requested. It starts within a minute; new files appear about a minute after that.'
   : done === 'fix-missing' ? 'Not saved: TMDB doesn’t know that id. Paste a TMDB or IMDb link or id (tt…).'
-  : done === 'fix-kind' ? 'Not saved: that IMDb id is a show on TMDB, and this is a movie (or the other way round).'
+  : done === 'fix-kind' ? 'Not saved: that is a show, and these files are a movie (or the other way round). A show’s episodes need names like “Show 1x01” or “S01E01” to be read as TV.'
   : 'Saved. Re-matching within a minute; it shows up in your apps a minute or two later.'}</div>` : ''}
 <div id=libbody data-v="${esc(libv.v)}">
 <section class=stats>
@@ -238,8 +251,8 @@ ${episodes.length ? `<details><summary>Episodes TMDB can’t place <span class=c
 
 <details><summary>Sync history</summary>
 <p class=hint>Last run ${stamp(last.at)}${last.ms ? ` · ${(last.ms / 1000).toFixed(1)} s` : ''}. Only runs that changed something are listed.</p>
-<ul class=plain>${logs.map(l => { let d = l.detail; try { const j = JSON.parse(l.detail); d = [j.scan?.added && `${j.scan.added} added`, j.scan?.missing && `${j.scan.missing} missing`, j.scan?.restored && `${j.scan.restored} restored`, j.match && (j.match.movies + j.match.episodes) && `${j.match.movies + j.match.episodes} matched`, j.match?.unmatched && `${j.match.unmatched} unmatched`, j.probe?.ok && `${j.probe.ok} probed`, j.items?.written && `${j.items.written} items updated`, j.error].filter(Boolean).join(' · ') || 'no changes'; } catch {}
-  return `<li><span class=muted>${stamp(l.at)}</span> ${l.step === 'sync-error' ? '<b class=bad>error</b> ' : ''}${esc(d)}</li>`; }).join('')}</ul></details>
+<ul class=plain>${logs.map(l => { let d = l.detail; try { const j = JSON.parse(l.detail); d = [j.scan?.added && `${j.scan.added} added`, j.scan?.missing && `${j.scan.missing} missing`, j.scan?.restored && `${j.scan.restored} restored`, j.scan?.relabeled && `${j.scan.relabeled} moved to TV`, j.match && (j.match.movies + j.match.episodes) && `${j.match.movies + j.match.episodes} matched`, j.match?.unmatched && `${j.match.unmatched} unmatched`, j.probe?.ok && `${j.probe.ok} probed`, j.items?.written && `${j.items.written} items updated`, j.error].filter(Boolean).join(' · ') || 'no changes'; } catch {}
+  return `<li><span class=muted>${l.n > 1 ? `${stamp(l.first)} – ${stamp(l.at)}` : stamp(l.at)}</span> ${l.step === 'sync-error' ? '<b class=bad>error</b> ' : ''}${esc(d)}${l.n > 1 ? ` <span class=muted>× ${l.n}</span>` : ''}${l.step === 'sync-error' && /listing HTTP (5\d\d)/.test(d) ? ` <span class=muted>(${esc(cfg().storageName)} didn’t answer; nothing is lost, the next sync catches up)</span>` : ''}</li>`; }).join('')}</ul></details>
 </div>
 
 <p class=foot>Metadata and images from <a href="https://www.themoviedb.org">TMDB</a>. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>`;

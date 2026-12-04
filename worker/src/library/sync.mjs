@@ -1,6 +1,6 @@
 // Library sync: listing diff -> parse -> TMDB match -> probe.
 // Works against any D1-compatible db (Cloudflare D1 or tools/local-db.mjs).
-import { parseFile, splitExt, VIDEO_EXT, SUB_EXT, normTitle } from './parse.mjs';
+import { parseFile, splitExt, VIDEO_EXT, SUB_EXT, normTitle, looksLikeEpisode } from './parse.mjs';
 import { findMovie, findSeries, mapEpisode, similarity } from './match.mjs';
 import { movieRow, seriesRow, BudgetExhausted } from './tmdb.mjs';
 import { probeFile } from './probe.mjs';
@@ -23,6 +23,9 @@ async function runBatches(db, stmts, size = 50) {
 export async function log(db, step, detail) {
   await db.prepare('INSERT INTO sync_log(at, step, detail) VALUES (?,?,?)').bind(now(), step, typeof detail === 'string' ? detail : JSON.stringify(detail)).run();
 }
+
+// Root's library, except that TV episodes put in a movies folder (a show sent as a movie) belong to TV.
+export const libraryForPath = (rootLibrary, path) => rootLibrary === 'movies' && looksLikeEpisode(path) ? 'tv' : rootLibrary;
 
 export function matchKeyFor(library, parsed) {
   if (library === 'youtube') return parsed.ytid ? `yt:${parsed.ytid}` : `ytfile:${normTitle(parsed.title)}`;
@@ -57,9 +60,12 @@ export async function applyListing(db, listing, { registry = null, maxShrink = 0
   for (const r of (await db.prepare('SELECT root, path, file_id FROM file_paths').all()).results) known.set(r.root + '\0' + r.path, r.file_id);
   const byInode = new Map();
   const fileRows = new Map();
-  for (const r of (await db.prepare('SELECT id, root, path, size, mtime, inode, missing_since FROM files').all()).results) {
+  const relabel = [];
+  for (const r of (await db.prepare('SELECT id, root, path, size, mtime, inode, missing_since, library FROM files').all()).results) {
     fileRows.set(r.id, r);
     if (r.inode) byInode.set(r.inode + ':' + r.size, r.id);
+    // Files added before episodes in movies folders were recognised: move them to TV (same file id, so progress stays).
+    if (r.library === 'movies' && ROOTS[r.root] === 'movies' && libraryForPath('movies', r.path) === 'tv') relabel.push(r);
   }
 
   const videos = [], subs = [];
@@ -72,6 +78,12 @@ export async function applyListing(db, listing, { registry = null, maxShrink = 0
   videos.sort((a, b) => ROOT_PRIORITY[a[0]] - ROOT_PRIORITY[b[0]]);
 
   const stmts = [], seen = new Set(), counts = { added: 0, changed: 0, aliases: 0, missing: 0, restored: 0 };
+  for (const r of relabel) {
+    const parsed = parseFile('tv', r.path, r.size);
+    stmts.push(db.prepare("UPDATE files SET library='tv', kind=?, parsed=?, match_key=?, match_status=?, movie_id=NULL WHERE id=?")
+      .bind(parsed.kind, JSON.stringify(parsed), matchKeyFor('tv', parsed), parsed.kind === 'episode' ? 'pending' : 'skipped', r.id));
+  }
+  if (relabel.length) counts.relabeled = relabel.length;
   const pathToFile = new Map();
   for (const [root, path, size, mtime, inode] of videos) {
     const k = root + '\0' + path;
@@ -86,7 +98,7 @@ export async function applyListing(db, listing, { registry = null, maxShrink = 0
         row.size = size; row.mtime = mtime;
       }
     } else {
-      const library = ROOTS[root];
+      const library = libraryForPath(ROOTS[root], path);
       id = registry?.get(k) || await hashId(`${root}/${path}`);
       if (fileRows.has(id)) { // registry id already taken by a sibling alias
         stmts.push(db.prepare('INSERT OR REPLACE INTO file_paths(root,path,file_id,last_seen) VALUES (?,?,?,?)').bind(root, path, id, t));

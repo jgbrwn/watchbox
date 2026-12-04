@@ -52,6 +52,8 @@ test('fix form: an IMDb id becomes the TMDB id of the right kind', async () => {
   assert.deepEqual(await overrideId(env, 'movie:x:', 'tt0000001'), { error: 'fix-missing' });
   assert.deepEqual(await overrideId(env, 'movie:x:', 'https://www.themoviedb.org/movie/3114-the-searchers'), { id: 3114 });
   assert.deepEqual(await overrideId(env, 'movie:x:', '3114'), { id: 3114 });
+  assert.deepEqual(await overrideId(env, 'movie:job20012002:', 'https://www.themoviedb.org/tv/65-the-job'), { error: 'fix-kind' }, 'show 65 is not movie 65');
+  assert.deepEqual(await overrideId(env, 'tv:job:2001', 'https://www.themoviedb.org/tv/65-the-job'), { id: 65 });
   assert.deepEqual(await overrideId(env, 'movie:x:', 'none'), { id: null });
 });
 

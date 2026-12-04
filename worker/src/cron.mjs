@@ -48,7 +48,7 @@ export async function runSync(env, { force = false } = {}) {
     if (result.certs?.found) force = true;
     const flag = await env.DB.prepare("SELECT value FROM kv WHERE key='force_rebuild'").first();
     if (flag) { force = true; await env.DB.prepare("DELETE FROM kv WHERE key='force_rebuild'").run(); }
-    const changed = force || result.scan.added || result.scan.changed || result.scan.missing || result.scan.restored || result.overrides ||
+    const changed = force || result.scan.added || result.scan.changed || result.scan.relabeled || result.scan.missing || result.scan.restored || result.overrides ||
       result.match.movies || result.match.episodes || result.match.youtube || result.match.unmatched || result.probe.ok;
     if (changed) result.items = await rebuildItems(env.DB);
     result.ms = Date.now() - started;

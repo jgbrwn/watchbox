@@ -16,7 +16,7 @@
 // State per torrent in kv `batch:<hash>`: { hash, name, kind, step, current: [file index], sent: [file index], ... }
 //   step: downloading | sending | next (part sent, queued for the next) | waiting | too_big | error | done
 //   waiting: will fit once other downloads leave the box; too_big: wouldn't fit even then.
-import { getJson, kvGet, kvSet, guessKind, readyName, endSeedingEarly } from './pipeline.mjs';
+import { getJson, kvGet, kvSet, kindOf, readyName, endSeedingEarly } from './pipeline.mjs';
 import { VIDEO_EXT } from './library/parse.mjs';
 import { cfg } from './config.mjs';
 
@@ -114,7 +114,7 @@ export async function batchTick(env) {
     if ((b?.step === 'too_big' || b?.step === 'waiting') && budget <= (b.budget || 0) + 1e9 && !hold) continue;   // no more room than last time
     const files = await getJson(env, 'dl', `/api/v2/torrents/files?hash=${t.hash}`);
     if (!Array.isArray(files.data) || !files.data.length) continue;
-    const rec = b || { hash: t.hash, name: t.name, kind: guessKind(t.name), sent: [], sent_bytes: 0, files: files.data.length,
+    const rec = b || { hash: t.hash, name: t.name, kind: kindOf(t.name, files.data), sent: [], sent_bytes: 0, files: files.data.length,
       total: files.data.reduce((s, f) => s + f.size, 0), batches: 0, started: now() };
     const r = await startBatch(env, rec, files.data, budget, { free, reclaim: reclaim(t.hash), held: hold && hold.hash !== t.hash ? hold : null });
     if (r.bytes > 0) leftOf.set(t.hash, r.bytes); else leftOf.delete(t.hash);

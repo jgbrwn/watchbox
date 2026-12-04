@@ -17,9 +17,12 @@ from another signed-in app.
 Movies: `Title (Year)/Title (Year).mkv`, or loose `Title.Year.1080p.mkv`; extra versions in the same folder become
 versions of one movie ("Extended", "4K" …); `-sample`, trailers and extras are recognised and kept out of the library.
 TV: `Show (Year)/Season 1/Show S01E02.mkv` (also `1x02`, `Episode 2`, absolute numbering, multi-episode `S01E01-E02`).
+A show that ends up in the movies folder is still read as TV when its files are named like episodes (`1x02`, `S01E02`); the
+pipeline also sends a download to TV when its files are, even if its name has no season in it.
 Subtitles next to the video with the same name (`Title (Year).en.srt`, `.forced.srt`). Wrong match: fix it on the
 admin page (Library → the unmatched list's form, or the form for any key): paste a TMDB or IMDb link or id (`tt0049730`;
-IMDb ids are looked up on TMDB).
+IMDb ids are looked up on TMDB). TMDB numbers movies and shows separately, so a show's link (`themoviedb.org/tv/…`) only
+fixes a show and a movie's only a movie.
 
 ## The admin page (`/admin`)
 

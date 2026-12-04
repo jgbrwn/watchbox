@@ -154,11 +154,18 @@ export function seriesFromRelease(s) {
   if (cut > 0) t = t.slice(0, cut);
   let year = null;
   t = stripJunkTail(t.split(' ')).join(' ');
-  const ym = /\s\(?((?:19|20)\d\d)\)?\s*$/.exec(t);
+  // "Show (2001)", "Show 2001", "Show (2001-2002)", "Show (2001-)": the first year is the show's.
+  const ym = /\s\(?((?:19|20)\d\d)(?:\s*-\s*(?:(?:19|20)\d\d)?)?\)?\s*$/.exec(t);
   if (ym) { year = +ym[1]; t = t.slice(0, ym.index); }
   t = cleanTitle(t).replace(/\s+aka\s+.*$/i, '');
   // "Gåsmamman SweSub" style tails
   return { title: t.replace(/\s+(dvd ?boxset|boxset|dvdrip).*$/i, '').trim(), year };
+}
+
+/** A file in a movies folder that is really a TV episode ("Show/Season 1/Show 1x01.avi", "Show.S01E02.mkv"). */
+export function looksLikeEpisode(rel) {
+  const [base] = splitExt(rel.split('/').at(-1));
+  return !!(episodeCoords(base) || episodeCoords(spaced(base)));
 }
 
 export function parseEpisode(rel, size) {

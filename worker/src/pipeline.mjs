@@ -9,7 +9,7 @@
 // Nothing on the storage host is ever deleted (no --delete); cleanup only touches the box.
 import { tools, upstreamFetch } from './tools.mjs';
 import { requestSync, scanOnly } from './cron.mjs';
-import { VIDEO_EXT } from './library/parse.mjs';
+import { VIDEO_EXT, looksLikeEpisode } from './library/parse.mjs';
 import { originHeaders } from './origin.mjs';
 import { cfg } from './config.mjs';
 import { duplicateCheck } from './dupes.mjs';
@@ -27,6 +27,26 @@ const now = () => Math.floor(Date.now() / 1000);
 
 export const guessKind = name =>
   /\bS\d{1,2}(?:E\d{1,3}|\b|-S?\d)|\bSeason[\s._-]*\d|\bSeries[\s._-]*\d|Complete[\s._-]*Series|\bBox[\s._-]*set|\b\d{1,2}x\d{2}\b|\bE\d{2,3}\b/i.test(name) ? 'tv' : 'movie';
+
+/** guessKind, also counting the torrent's files ([{name}] from qBittorrent): a pack whose name has no season marker
+ *  ("The Job (2001-2002)") is TV when at least two of its videos are named like episodes (1x01, S01E01). */
+export function kindOf(name, files) {
+  if (guessKind(name) === 'tv') return 'tv';
+  const videos = (files || []).filter(f => VIDEO_EXT.has(String(f.name).split('.').pop().toLowerCase()));
+  return videos.filter(f => looksLikeEpisode(f.name)).length >= 2 ? 'tv' : 'movie';
+}
+
+/** kindOf for a torrent on the box, remembered in kv `kind:<hash>`. */
+export async function torrentKind(env, hash, name) {
+  if (guessKind(name) === 'tv' || !hash) return guessKind(name);
+  const k = await kvGet(env.DB, `kind:${hash}`);
+  if (k) return k;
+  const files = await getJson(env, 'dl', `/api/v2/torrents/files?hash=${hash}`);
+  if (!Array.isArray(files.data)) return 'movie';
+  const kind = kindOf(name, files.data);
+  await kvSet(env.DB, `kind:${hash}`, kind);
+  return kind;
+}
 
 const tool = (env, id) => tools(env).find(t => t.id === id);
 
@@ -128,7 +148,7 @@ export async function autoPipeline(env) {
       if (dup) await kvSet(env.DB, `dup:${t.hash}`, dup);
     }
     if (dup?.all) { started.push({ name, skipped: 'already in the library: ' + (dup.title || '') }); continue; }
-    const r = await startPush(env, { name, kind: guessKind(name), hash: t.hash, auto: true });
+    const r = await startPush(env, { name, kind: await torrentKind(env, t.hash, name), hash: t.hash, auto: true });
     started.push(r.error ? { name, error: r.error } : { name, job: r.data.job });
     if (started.length >= 3) break;
   }
@@ -136,7 +156,7 @@ export async function autoPipeline(env) {
   const all = await getJson(env, 'dl', '/api/v2/torrents/info');
   if (Array.isArray(all.data)) {
     const live = new Set(all.data.map(t => t.hash));
-    const stale = (await env.DB.prepare("SELECT key FROM kv WHERE key LIKE 'dup:%' OR key LIKE 'ident:%'").all()).results.map(r => r.key).filter(k => !live.has(k.split(':')[1]));
+    const stale = (await env.DB.prepare("SELECT key FROM kv WHERE key LIKE 'dup:%' OR key LIKE 'ident:%' OR key LIKE 'kind:%'").all()).results.map(r => r.key).filter(k => !live.has(k.split(':')[1]));
     for (const k of stale) await env.DB.prepare('DELETE FROM kv WHERE key = ?').bind(k).run();
   }
   return { started };
@@ -270,7 +290,7 @@ export async function handlePipeline(request, env, ctx, path) {
     for (const e of media.data || []) {
       const lib = await db.prepare("WITH n(v) AS (SELECT ?) SELECT count(*) n, sum(missing_since IS NULL) live FROM files, n WHERE (path = n.v OR substr(path, 1, length(n.v) + 1) = n.v || '/') AND kind IN ('movie','episode')").bind(e.name).first();
       const torrent = torrents.find(t => readyName(t) === e.name || t.name === e.name);
-      items.push({ name: e.name, is_dir: e.is_dir, size: e.is_dir ? torrent?.size ?? null : e.size, kind: guessKind(e.name), in_library: lib?.live || 0, hash: torrent?.hash || null,
+      items.push({ name: e.name, is_dir: e.is_dir, size: e.is_dir ? torrent?.size ?? null : e.size, kind: torrent?.hash ? await torrentKind(env, torrent.hash, e.name) : guessKind(e.name), in_library: lib?.live || 0, hash: torrent?.hash || null,
         ratio: torrent?.ratio ?? null, seeding_time: torrent?.seeding_time ?? null, upspeed: torrent?.upspeed || 0,
         dup: torrent && dups.get(torrent.hash)?.note ? dups.get(torrent.hash) : null, batch: torrent?.batch || null });
     }
