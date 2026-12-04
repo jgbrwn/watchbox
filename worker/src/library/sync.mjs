@@ -299,6 +299,16 @@ async function matchSeriesGroup(db, tmdb, key, files, stats) {
       if (!same) { x.status = 'unmatched'; x.how += ' collision'; x.season = x.p.season ?? x.season; x.episode = x.p.episode ?? x.p.absolute ?? x.episode; }
     }
   }
+  // A loser whose own title is exactly a TMDB episode's that no file has claimed takes that one (a DVD-order season:
+  // "2x06 - Gay" is TMDB's 2x11; short titles are too weak for mapEpisode to trust over the number on their own).
+  const claimed = new Set(mapped.filter(x => x.status === 'matched').map(x => x.season + ':' + x.episode));
+  const exact = t => normTitle(t || '');
+  for (const x of mapped.filter(x => x.how.endsWith(' collision') && exact(x.p.epTitle))) {
+    const hits = episodes.filter(e => e.season > 0 && exact(e.name) === exact(x.p.epTitle) && !claimed.has(e.season + ':' + e.episode));
+    if (hits.length !== 1) continue;
+    Object.assign(x, { status: 'matched', season: hits[0].season, episode: hits[0].episode, how: 'title-exact' });
+    claimed.add(x.season + ':' + x.episode);
+  }
   const stmts = [];
   const pendingIds = new Set(files.map(f => f.id));
   for (const x of mapped) {

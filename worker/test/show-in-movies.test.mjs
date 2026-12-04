@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { openLocalDb } from '../tools/local-db.mjs';
-import { applyListing } from '../src/library/sync.mjs';
+import { applyListing, matchPending } from '../src/library/sync.mjs';
 import { parseFile, looksLikeEpisode, seriesFromRelease } from '../src/library/parse.mjs';
 import { kindOf } from '../src/pipeline.mjs';
 
@@ -43,4 +43,20 @@ test('episodes in a movies folder become TV, new or already in the library, keep
   // A new one is stored as TV straight away.
   await applyListing(d, { roots: { ...ROOTS, 'media-movies': 4 }, files: [...files, ['media-movies', 'The Job (2001-2002)/Season 2/The Job 2x14 - Rat.avi', 1, 1, null]].map(([a, b]) => [a, b, 1, 1, null]) });
   assert.equal(d.raw.prepare("SELECT library FROM files WHERE path LIKE '%2x14%'").get().library, 'tv');
+});
+
+test('a season in another order than TMDB\'s: short titles that collide take their exact-title episode', async () => {
+  const d = openLocalDb(':memory:', { migrations: readdirSync(MIG).sort().map(f => MIG + f) });
+  // TMDB (broadcast order) vs the files (DVD order), as for The Job season 2.
+  const tmdb = ['Sacrilege', 'Soup', 'Telescope', 'Gina', 'Boss', 'Quitter', 'Parents', 'Barbecue', 'Betrayal', 'Neighbor', 'Gay', 'Vacation', 'Dad'];
+  const files = ['Sacrilege', 'Soup', 'Telescope', 'Gina', 'Quitter', 'Gay', 'Vacation', 'Neighbor', 'Boss', 'Dad', 'Parents', 'Barbecue', 'Betrayal'];
+  d.raw.prepare("INSERT INTO series(tmdb_id,title,seasons,updated_at) VALUES (65,'The Job','[]',?)").run(Math.floor(Date.now() / 1000));
+  tmdb.forEach((n, i) => d.raw.prepare('INSERT INTO episodes(series_id,season,episode,name) VALUES (65,2,?,?)').run(i + 1, n));
+  d.raw.prepare("INSERT INTO lookups(key,kind,tmdb_id,note,manual,at) VALUES ('tv:job:2001','tv',65,'',0,0)").run();
+  const listing = files.map((n, i) => ['media-tv', `The Job (2001-2002)/Season 2/The Job 2x${String(i + 1).padStart(2, '0')} - ${n}.avi`, 1, 1, null]);
+  await applyListing(d, { roots: { ...ROOTS, 'media-movies': 0, 'media-tv': files.length }, files: listing });
+  await matchPending(d, null);
+  const rows = d.raw.prepare("SELECT path, episode, match_status FROM files ORDER BY path").all();
+  assert.deepEqual(rows.filter(r => r.match_status !== 'matched').map(r => r.path), []);
+  for (const r of rows) assert.equal(tmdb[r.episode - 1], r.path.split(' - ').at(-1).replace('.avi', ''), r.path);
 });
