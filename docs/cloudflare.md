@@ -63,7 +63,8 @@ tab. Until then, invites show a link you can share yourself.
 ## By hand
 
 `worker/wrangler.example.jsonc` lists every setting. Create the D1 database and the two Access apps (one-time PIN,
-paths `/admin` and `/me` with their `/*` children; admin: allow your email; guests: allow everyone), fill in the
+paths `/admin` and `/me` with their `/*` children; admin: allow your email; guests: include *External Evaluation* with Evaluate URL `https://<host>/access-check` and
+Keys URL `https://<host>/access-check/keys`, so only people on the Users list get past Access), fill in the
 example, then `npx wrangler d1 migrations apply <db> --remote`, `npx wrangler deploy`, and `npx wrangler secret put`
 for each secret listed at the top of the example.
 

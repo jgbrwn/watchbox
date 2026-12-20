@@ -126,7 +126,9 @@ async function accessApp(label, path, session, include) {
   return app.aud;
 }
 const ADMIN_AUD = await accessApp('admin', 'admin', '24h', [{ email: { email: ADMIN_EMAIL } }]);
-const GUEST_AUD = await accessApp('guests', 'me', '720h', [{ everyone: {} }]);   // the Worker only admits users' emails
+// Guests: Access asks the Worker at sign-in whether the email is on the Users list (src/accesscheck.mjs), so only
+// invited people get past Access; the Worker checks again on every request.
+const GUEST_AUD = await accessApp('guests', 'me', '720h', [{ external_evaluation: { evaluate_url: `https://${HOST}/access-check`, keys_url: `https://${HOST}/access-check/keys` } }]);
 
 // ---------- configuration ----------
 step('Configuration');

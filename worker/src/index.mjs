@@ -1,4 +1,5 @@
 // watchbox: a Jellyfin-compatible media server on Cloudflare Workers.
+import { handleAccessCheck } from './accesscheck.mjs';
 import { handleJellyfin, json } from './jellyfin.mjs';
 import { imageTag } from './dto.mjs';
 import { streamVideo, streamSubtitle, serveImage } from './media.mjs';
@@ -54,6 +55,7 @@ async function route(request, env, ctx) {
   let m0;
   if (lower === '/admin' || lower.startsWith('/admin/')) return handleAdmin(request, env, ctx);
   if (lower === '/me' || lower.startsWith('/me/')) return handlePortal(request, env, ctx);
+  if (lower === '/access-check' || lower === '/access-check/keys') return handleAccessCheck(request, env);   // Access asks: may this email into /me?
   if ((m0 = /^\/play-src\/([0-9a-f]{32})$/.exec(path))) return handlePlaySrc(request, env, m0[1]);   // signed; for watch-stream on the box
   if ((m0 = /^\/s\/([0-9a-f]{32})(\/.*)?$/.exec(path))) return handleShare(request, env, ctx, m0[1], m0[2] || '');   // public share links
   if (lower === '/hooks/rsync') return handleRsyncHook(request, env, ctx);
