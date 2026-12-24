@@ -27,6 +27,10 @@ async function hmac(env, msg) {
   return [...new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(msg)))].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+export async function hlsToken(env, boxSid, fileId) {
+  return `${boxSid}-${fileId}-${(await hmac(env, 'hls|' + boxSid + '|' + fileId)).slice(0, 32)}`;
+}
+
 export async function signedSrc(env, origin, fileId) {
   const exp = Math.floor(Date.now() / 1000) + SRC_TTL;
   return `${origin}/play-src/${fileId}?exp=${exp}&sig=${await hmac(env, fileId + '|' + exp)}`;
@@ -159,9 +163,15 @@ export async function handlePlayer(request, env, ctx, { base, userId, page, view
       src: await signedSrc(env, url.origin, f.id), file: f.path.split('/').pop(), video: b.video === 'copy' ? 'copy' : 'h264', audio: b.audio === 'copy' ? 'copy' : 'aac',
       hevc: info.video === 'hevc', duration: info.duration || 0, size: f.size }) });
     if (r.error) return json({ error: r.error }, r.status === 507 || r.status === 503 ? r.status : 502);
-    return json({ sid: r.data.id, playlist: `${base}/play/hls/${r.data.id}/index.m3u8`, video: r.data.Video || r.data.video });
+    const sid = await hlsToken(env, r.data.id, f.id);
+    return json({ sid, playlist: `${base}/play/hls/${sid}/index.m3u8`, video: r.data.Video || r.data.video });
   }
-  if ((m = /\/play\/hls\/([0-9a-f]{32})(?:\/(stop|index\.m3u8|init\.mp4|seg\d{5}\.m4s))?$/.exec(path))) {
+  // A conversion is addressed by "<box session>-<file>-<signature>", so its stream only plays for someone who may
+  // play that file (age limit, share link's one title), and a session id alone isn't enough.
+  if ((m = /\/play\/hls\/([0-9a-f]{32})-([0-9a-f]{32})-([0-9a-f]{32})(?:\/(stop|index\.m3u8|init\.mp4|seg\d{5}\.m4s))?$/.exec(path))) {
+    if (`${m[1]}-${m[2]}-${m[3]}` !== await hlsToken(env, m[1], m[2]) || !(await fileAllowed(env, viewer, m[2])) || (allow && !(await allow(m[2]))))
+      return new Response('Not found', { status: 404 });
+    m = [m[0], m[1], m[4]];
     if (!m[2]) { const r = await box(env, '/s/' + m[1]); return r.error ? json({ error: r.error }, 404) : json(r.data); }
     if (m[2] === 'stop') { await box(env, `/s/${m[1]}/stop`); return json({ ok: true }); }
     const t = tools(env).find(x => x.id === 'dl');

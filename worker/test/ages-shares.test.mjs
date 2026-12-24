@@ -7,7 +7,7 @@ import { handleJellyfin } from '../src/jellyfin.mjs';
 import { sha256Hex } from '../src/auth.mjs';
 import { createShare, handleShare, revokeShare } from '../src/shares.mjs';
 import { streamVideo } from '../src/media.mjs';
-import { handlePlayer, watchData, watchHtml, libraryVersion } from '../src/player.mjs';
+import { handlePlayer, watchData, watchHtml, libraryVersion, hlsToken } from '../src/player.mjs';
 
 const MIG = new URL('../migrations/', import.meta.url).pathname;
 const H = c => c.repeat(32);
@@ -127,4 +127,31 @@ test('libraryVersion changes when a title arrives or gets artwork (open pages re
   assert.notEqual(v2, v1);
   d.raw.prepare("UPDATE items SET images = '{\"Primary\":\"/p.jpg\"}' WHERE id = ?").run('9'.repeat(32));
   assert.notEqual((await libraryVersion(d)).v, v2);
+});
+
+test('converted (HLS) streams play only for viewers allowed that file; a bare or swapped session id is refused', async () => {
+  const d = await setup(), BOX = H('9');
+  const env = { DB: d, SERVER_ID: 'x', TOOLS_SECRET: 's3cret', TOOLS_AUTHORIZATION: 'Basic eA==', TOOLS: { dl: { upstream: 'https://box.example' } } };
+  const seen = [];
+  globalThis.fetch = async (u, init) => {
+    seen.push(String(u));
+    if (String(u).endsWith('/start')) return new Response(JSON.stringify({ id: BOX }), { headers: { 'Content-Type': 'application/json' } });
+    return new Response('#EXTM3U', { status: 200 });
+  };
+  const users = Object.fromEntries((await d.prepare('SELECT id, username, max_age, allow_unrated FROM users').all()).results.map(u => [u.username, u]));
+  const play = async (path, viewer, allow = null, init = {}) => (await handlePlayer(new Request('https://w.example/me' + path, init), env, {}, { base: '/me', userId: viewer?.id || null, viewer, allow, page: () => new Response('page') })) || new Response('unrouted', { status: 404 });
+
+  const started = await (await play('/play/' + PG + '/convert', users.kid, null, { method: 'POST', body: '{}' })).json();
+  assert.equal(started.sid, await hlsToken(env, BOX, PG));
+  assert.equal((await play('/play/hls/' + started.sid + '/index.m3u8', users.kid)).status, 200);
+  assert.ok(seen.at(-1).endsWith(`/__watchstream/s/${BOX}/index.m3u8`));
+
+  const n = seen.length;
+  assert.equal((await play('/play/hls/' + BOX + '/index.m3u8', users.adult)).status, 404, 'bare box session id');
+  assert.equal((await play(`/play/hls/${BOX}-${R}-${started.sid.split('-')[2]}/index.m3u8`, users.adult)).status, 404, 'file swapped, signature kept');
+  const heat = await hlsToken(env, BOX, R);
+  assert.equal((await play('/play/hls/' + heat + '/seg00001.m4s', users.kid)).status, 404, 'kid may not play an R title');
+  assert.equal((await play('/play/hls/' + started.sid + '/stop', null, async id => id === UK)).status, 404, 'share link for another title');
+  assert.equal(seen.length, n, 'nothing refused reached the box');
+  assert.equal((await play('/play/hls/' + heat + '/index.m3u8', users.adult)).status, 200);
 });
